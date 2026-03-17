@@ -1,0 +1,79 @@
+{
+    "add_bos_token": false,
+    "add_eos_token": false,
+    "add_prefix_space": false,
+    "added_tokens_decoder": {
+        "0": {
+            "content": "<|unk|>",
+            "lstrip": false,
+            "normalized": false,
+            "rstrip": false,
+            "single_word": false,
+            "special": true
+        },
+        "1": {
+            "content": "<|pad|>",
+            "lstrip": false,
+            "normalized": false,
+            "rstrip": false,
+            "single_word": false,
+            "special": true
+        },
+        "2": {
+            "content": "<|start|>",
+            "lstrip": false,
+            "normalized": false,
+            "rstrip": false,
+            "single_word": false,
+            "special": true
+        },
+        "3": {
+            "content": "<|end|>",
+            "lstrip": false,
+            "normalized": false,
+            "rstrip": false,
+            "single_word": false,
+            "special": true
+        },
+        "4": {
+            "content": "<|user|>",
+            "lstrip": false,
+            "normalized": false,
+            "rstrip": false,
+            "single_word": false,
+            "special": true
+        },
+        "5": {
+            "content": "<|assistant|>",
+            "lstrip": false,
+            "normalized": false,
+            "rstrip": false,
+            "single_word": false,
+            "special": true
+        },
+        "6": {
+            "content": "<|system|>",
+            "lstrip": false,
+            "normalized": false,
+            "rstrip": false,
+            "single_word": false,
+            "special": true
+        }
+    },
+    "additional_special_tokens": [
+        "<|user|>",
+        "<|assistant|>",
+        "<|system|>"
+    ],
+    "bos_token": "<|start|>",
+    "clean_up_tokenization_spaces": false,
+    "eos_token": "<|end|>",
+    "legacy": true,
+    "model_max_length": 32768,
+    "pad_token": "<|pad|>",
+    "sp_model_kwargs": {},
+    "spaces_between_special_tokens": false,
+    "tokenizer_class": "PreTrainedTokenizerFast",
+    "unk_token": "<|unk|>",
+    "chat_template": "{% if messages[0]['role'] == 'system' %}{{'<|start|><|system|>' + messages[0]['content'] + '<|end|>' }}{% else %}{{'<|start|><|system|>你是 墨心，是一个人工智能助手。<|end|>'}}{% endif %}{% for message in messages %}{% if message['role'] == 'user' %}{{ '<|start|><|user|>' + message['content'] +'<|end|>' }}{% elif message['role'] == 'assistant' %}{{ '<|start|><|assistant|>' + message['content'] +'<|end|>' }}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<|start|><|assistant|>' }}{% endif %}"
+}
