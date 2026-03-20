@@ -2,6 +2,7 @@ from config.moxin_config import MoXinConfig
 from model.moxin_model import MoXinModel
 from model.nn.vision_proj import VisionProj
 from model.nn.moe_block import MOEBlock
+from model.utils import image2tensor
 from typing import Optional, Tuple, List
 import warnings
 from transformers import CLIPProcessor, CLIPModel, AutoTokenizer
@@ -41,10 +42,7 @@ class MoXinVLM(MoXinModel):
 
     @staticmethod
     def image2tensor(image, processor):
-        if image.mode in ['RGBA', 'LA']:
-            image = image.convert('RGB')
-        inputs = processor(images=image, return_tensors="pt")['pixel_values']
-        return inputs
+        return image2tensor(image, processor)
 
     @staticmethod
     def get_image_embeddings(image_tensors, vision_model):
@@ -84,14 +82,8 @@ class MoXinVLM(MoXinModel):
             return torch.stack(new_h, dim=0)
         return h
 
-    def forward(self,
-                input_ids: Optional[torch.Tensor] = None,
-                past_key_values: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None,
-                logits_to_keep: [int, torch.Tensor] = 0,
-                **args):
+    def _encode(self, input_ids, past_key_values=None, start_pos=0, pixel_tensors=None):
         past_key_values = past_key_values or [None] * len(self.layers)
-        start_pos = args.get('start_pos', 0)
-        pixel_tensors = args.get('pixel_tensors', None)
         h = self.input(input_ids)
 
         if self.training:
@@ -117,6 +109,20 @@ class MoXinVLM(MoXinModel):
             else:
                 h, past_kv = layer(h, pos_cis, past_key_value=past_key_values[l])
             past_kvs.append(past_kv)
+
+        hidden_states = self.norm(h)
+        return hidden_states, past_kvs, aux_loss
+
+    def forward(self,
+                input_ids: Optional[torch.Tensor] = None,
+                past_key_values: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None,
+                logits_to_keep: [int, torch.Tensor] = 0,
+                **args):
+        hidden_states, past_kvs, aux_loss = self._encode(
+            input_ids, past_key_values,
+            start_pos=args.get('start_pos', 0),
+            pixel_tensors=args.get('pixel_tensors', None),
+        )
         slice_indices = logits_to_keep if not isinstance(logits_to_keep, int) else (slice(None) if logits_to_keep == 0 else slice(-logits_to_keep, None))
-        logits = self.output(self.norm(h)[:, slice_indices, :])
+        logits = self.output(hidden_states[:, slice_indices, :])
         return logits, past_kvs, aux_loss

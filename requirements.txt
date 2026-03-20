@@ -1,6 +1,13 @@
 torch>=2.0
-transformers>=4.34.0
-flask>=2.0
+torchvision>=0.15
+transformers>=4.34
+tokenizers>=0.14
+numpy>=1.24,<2.0
 pillow>=9.0
+flask>=2.0
 pyarrow>=8.0
-pandas>=1.5.0
+pandas>=1.5
+h5py>=3.0
+opencv-python-headless>=4.8,<4.11
+robosuite>=1.4
+hf-libero>=0.1
