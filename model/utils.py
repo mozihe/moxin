@@ -1,6 +1,12 @@
 import torch
 
 
+def image2tensor(image, processor):
+    if image.mode in ('RGBA', 'LA'):
+        image = image.convert('RGB')
+    return processor(images=image, return_tensors="pt")['pixel_values']
+
+
 def get_rope_angles(dim, end = int(32 * 1024), base = 1e6):
     freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.float32) / dim))
     positions = torch.arange(end, device=freq.device, dtype=torch.float32)

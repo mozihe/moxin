@@ -3,15 +3,14 @@
 </p>
 
 <p align="center">
-  从零实现的中文大语言模型 & 多模态视觉语言模型
+  从零实现的中文大语言模型 & 多模态视觉语言模型 & 视觉语言动作模型
 </p>
 
 <p align="center">
   <a href="#模型架构">架构</a> •
   <a href="#训练流程">训练</a> •
-  <a href="#推理与对话">推理</a> •
   <a href="#效果展示">效果</a> •
-  <a href="#评测结果">评测</a> •
+  <a href="#评测与推理">评测</a> •
   <a href="https://huggingface.co/mozihe/moxin">模型权重</a> •
   <a href="LICENSE">License</a>
 </p>
@@ -20,7 +19,17 @@
 
 ## 简介
 
-MoXin（墨心）是一个完全从零构建的中文语言模型项目，覆盖从 Tokenizer 训练、语言模型预训练、多阶段 SFT、LoRA 微调到多模态视觉语言扩展的完整流程。项目不依赖任何第三方训练框架，所有组件均基于 PyTorch 原生实现。
+MoXin（墨心）是一个完全从零构建的中文语言模型项目，覆盖从 Tokenizer 训练、语言模型预训练、多阶段 SFT、LoRA 微调到多模态视觉语言扩展的完整流程，并进一步扩展至视觉语言动作（VLA）模型，实现端到端的机器人操控。项目不依赖任何第三方训练框架，所有组件均基于 PyTorch 原生实现。
+
+### 核心特性
+
+- **从零构建** — Tokenizer、模型架构、训练管线全部从头实现
+- **混合专家架构（MoE）** — 底层 Dense Block 学习基础表示，顶层 MoE Block 实现专家分工
+- **多模态视觉理解** — 冻结 CLIP ViT-B/16 + 可学习投影层，支持图文对话
+- **视觉语言动作（VLA）** — π₀ 风格 Flow Matching + Action Expert，端到端机器人控制
+- **LoRA 微调** — 基于 forward hook 的非侵入式实现，支持动态 attach / detach / merge
+- **分布式训练** — 原生 PyTorch DDP，兼容多 GPU 与 CPU 训练
+- **WebUI** — Flask + SSE 流式推理界面，支持 LLM 对话与 VLM 看图
 
 ### 模型权重
 
@@ -34,21 +43,17 @@ MoXin（墨心）是一个完全从零构建的中文语言模型项目，覆盖
 | `moxin-lora.pt` | LoRA 微调权重 |
 | `pretrain_vlm.pth` | VLM 预训练 |
 | `sft_vlm.pth` | VLM SFT |
-
-### 核心特性
-
-- **从零构建** — Tokenizer、模型架构、训练管线全部从头实现
-- **混合专家架构（MoE）** — 底层 Dense Block 学习基础表示，顶层 MoE Block 实现专家分工
-- **多模态视觉理解** — 冻结 CLIP ViT-B/16 + 可学习投影层，支持图文对话
-- **LoRA 微调** — 基于 forward hook 的非侵入式实现，支持动态 attach / detach / merge
-- **分布式训练** — 原生 PyTorch DDP，兼容多 GPU 与 CPU 训练
-- **WebUI** — Flask + SSE 流式推理界面，支持 LLM 对话与 VLM 看图
+| `vla_lift.pth` | VLA — Lift 单任务 |
+| `vla_libero_spatial.pth` | VLA — LIBERO-Spatial 多任务 |
+| `norm_stats_lift.pt` | VLA — Lift 归一化统计量 |
+| `norm_stats_libero_spatial.pt` | VLA — LIBERO-Spatial 归一化统计量 |
 
 ## 模型架构
 
+### LLM (~270M)
+
 ```
-MoXin LLM (总参数量 ~270M)
-├── Embedding (9600 vocab, dim=768, 权重与输出层共享)
+Embedding (9600 vocab, dim=768, 权重与输出层共享)
 ├── 2 × Dense Block (Attention + SwiGLU FFN)
 ├── 10 × MoE Block (Attention + MoE FFN)
 │   ├── 4 个路由专家, top-2 激活
@@ -56,119 +61,136 @@ MoXin LLM (总参数量 ~270M)
 │   └── 负载均衡辅助损失
 ├── RMSNorm
 └── LM Head (tied weights)
+```
 
-MoXin VLM (基于 LLM 扩展)
-├── CLIP ViT-B/16 视觉编码器 (冻结, ~86M)
+### VLM (基于 LLM 扩展)
+
+```
+CLIP ViT-B/16 视觉编码器 (冻结, ~86M)
 ├── VisionProj (Linear → GELU → Linear, 768 → 768)
 └── 196 个图像 patch token 注入文本序列
 ```
 
-| 配置项 | 值 |
-|---|---|
-| 隐藏维度 | 768 |
-| Q 头数 / KV 头数 | 8 / 2 (GQA) |
-| Dense 层数 | 2 |
-| MoE 层数 | 10 |
-| FFN 隐藏维度 | 2048 |
-| 专家数 / 激活数 / 共享 | 4 / 2 / 1 |
-| 词表大小 | 9600 (BPE) |
-| 最大序列长度 | 1024 |
-| 位置编码 | RoPE (θ=1e6) |
-| 归一化 | RMSNorm |
+### VLA (基于 VLM 扩展, ~292M)
+
+<p align="center">
+  <img src="assets/vla_architecture.png" width="600">
+</p>
+
+```
+Multi-Layer Feature Fusion (后 4 层 softmax 加权融合 + RMSNorm)
+├── Action Expert (~22M)
+│   ├── 3 × Action Expert Layer
+│   │   ├── CrossAttention (VLM features → action tokens)
+│   │   └── SelfAttention (action tokens 间时序建模)
+│   ├── Sinusoidal Timestep Embedding
+│   └── Proprio / Action 投影层
+└── Flow Matching
+    ├── Midpoint ODE Solver (二阶)
+    ├── Classifier-Free Guidance (训练 5% drop)
+    └── Proprioceptive Dropout (可选)
+```
+
+### 超参数
+
+| 配置项 | LLM / VLM | VLA Action Expert |
+|---|---|---|
+| 隐藏维度 | 768 | 768 |
+| Q 头数 / KV 头数 | 8 / 2 (GQA) | 8 / 8 |
+| Transformer 层数 | 2 Dense + 10 MoE | 3 |
+| FFN 隐藏维度 | 2048 | — |
+| 专家数 / 激活数 / 共享 | 4 / 2 / 1 | — |
+| 词表大小 | 9600 (BPE) | — |
+| 动作维度 / Chunk 大小 | — | 7 / 16 |
+| 位置编码 | RoPE (θ=1e6) | Sinusoidal |
+| 归一化 | RMSNorm | RMSNorm |
 
 ## 项目结构
 
 ```
-moxin/
+moxin_vlm/
 ├── config/
-│   └── moxin_config.py          # 模型超参数配置
+│   └── moxin_config.py              # 模型超参数配置
 ├── model/
-│   ├── moxin_model.py           # MoXin LLM 主模型
-│   ├── moxin_vlm_model.py       # MoXin VLM 多模态模型
-│   ├── lora.py                  # LoRA 适配器与注入器
-│   ├── utils.py                 # RoPE、GQA repeat_kv
+│   ├── moxin_model.py               # LLM 主模型
+│   ├── moxin_vlm_model.py           # VLM 多模态模型
+│   ├── moxin_vla_model.py           # VLA 动作模型
+│   ├── lora.py                      # LoRA 适配器与注入器
+│   ├── utils.py                     # RoPE、GQA repeat_kv、image2tensor
 │   └── nn/
-│       ├── attention.py         # GQA 注意力 (RoPE + SDPA)
-│       ├── block.py             # Dense Transformer Block
-│       ├── moe_block.py         # MoE Transformer Block
-│       ├── feed_forward.py      # SwiGLU 前馈网络
-│       ├── moe_feed_forward.py  # MoE 路由 + 共享专家
-│       ├── moe_gate.py          # Top-K 专家门控 + 辅助损失
-│       ├── rms_normal.py        # RMSNorm
-│       └── vision_proj.py       # 视觉投影层
+│       ├── attention.py             # GQA 注意力 (RoPE + SDPA)
+│       ├── block.py                 # Dense Transformer Block
+│       ├── moe_block.py             # MoE Transformer Block
+│       ├── feed_forward.py          # SwiGLU 前馈网络
+│       ├── moe_feed_forward.py      # MoE 路由 + 共享专家
+│       ├── moe_gate.py              # Top-K 专家门控 + 辅助损失
+│       ├── rms_normal.py            # RMSNorm
+│       ├── vision_proj.py           # 视觉投影层
+│       ├── action_expert.py         # Action Expert 主模块
+│       ├── action_block.py          # Action Expert Layer (CA + SA)
+│       ├── action_attention.py      # Cross / Self Attention for actions
+│       └── flow_matching.py         # Flow Matching (训练 + 采样)
+├── envs/
+│   ├── data_collector.py            # 数据采集 / 转换 (Lift + LIBERO)
+│   └── wrapper/
+│       ├── robosuite.py             # Robosuite 环境封装
+│       └── libero.py                # LIBERO 环境封装
 ├── tokenizer/
-│   ├── train_tokenizer.py       # BPE Tokenizer 训练脚本
-│   └── moxin_tokenizer/         # 训练好的 Tokenizer 文件
+│   ├── train_tokenizer.py           # BPE Tokenizer 训练脚本
+│   └── moxin_tokenizer/             # 训练好的 Tokenizer 文件
 ├── dataset/script/
-│   ├── pretrain_dataset.py      # 预训练数据集 (JSONL)
-│   ├── sft_dataset.py           # SFT 数据集 (JSONL, 对话格式)
-│   └── vlm_dataset.py           # VLM 数据集 (Parquet, 图文)
+│   ├── pretrain_dataset.py          # 预训练数据集 (JSONL)
+│   ├── sft_dataset.py               # SFT 数据集 (对话格式)
+│   ├── vlm_dataset.py               # VLM 数据集 (Parquet, 图文)
+│   └── vla_dataset.py               # VLA 数据集 (HDF5, 示教轨迹)
 ├── train/
-│   ├── base_trainer.py          # 训练器基类 (DDP、AMP、checkpoint)
-│   ├── pretrain.py              # 文本预训练
-│   ├── sft_train.py             # 文本 SFT (第二阶段)
-│   ├── lora_train.py            # LoRA 微调
-│   ├── vlm_pretrain.py          # VLM 预训练
-│   ├── vlm_sft.py               # VLM SFT
-│   └── utils.py                 # 学习率调度、训练循环
+│   ├── base_trainer.py              # 训练器基类 (DDP、AMP、checkpoint)
+│   ├── pretrain.py                  # 文本预训练
+│   ├── sft_train.py                 # 文本 SFT
+│   ├── lora_train.py                # LoRA 微调
+│   ├── vlm_pretrain.py              # VLM 预训练
+│   ├── vlm_sft.py                   # VLM SFT
+│   ├── vla_train.py                 # VLA 训练
+│   └── utils.py                     # 学习率调度、训练循环、EMA
 ├── test/
-│   ├── base_chat.py             # 文本对话 CLI 基类
-│   ├── base_vlm_chat.py         # VLM 对话 CLI 基类
-│   ├── sft_test.py              # SFT 模型对话
-│   ├── lora_test.py             # LoRA 模型对话
-│   ├── vlm_sft_test.py          # VLM 模型对话
-│   ├── lang_bench.py            # 中文能力评测 (困惑度 + 生成多样性)
-│   ├── ceval_bench.py           # C-Eval 52 科目评测
-│   └── vlm_bench.py             # VLM 生成质量评测
+│   ├── sft_test.py                  # SFT 对话
+│   ├── lora_test.py                 # LoRA 对话
+│   ├── vlm_sft_test.py              # VLM 看图对话
+│   ├── vla_test.py                  # VLA 闭环评估
+│   ├── vla_demo.py                  # VLA 交互式可视化
+│   ├── lang_bench.py                # 中文能力评测
+│   ├── ceval_bench.py               # C-Eval 评测
+│   └── vlm_bench.py                 # VLM 生成质量评测
 ├── webui/
-│   ├── app.py                   # Flask 后端 (LLM + VLM + SSE)
-│   ├── templates/index.html     # 聊天界面
-│   └── static/                  # 前端资源
+│   ├── app.py                       # Flask 后端 (SSE 流式推理)
+│   └── templates/index.html         # 聊天界面
 ├── requirements.txt
 └── LICENSE
 ```
 
 ## 环境安装
 
-### 依赖
-
 - Python >= 3.10
 - PyTorch >= 2.0
-- transformers
-- tokenizers
-- flask
 
 ```bash
 pip install -r requirements.txt
-```
-
-使用 VLM 功能需初始化 CLIP 视觉编码器子模块：
-
-```bash
-git submodule update --init --recursive
+git submodule update --init --recursive   # CLIP 视觉编码器
 ```
 
 ## 训练流程
 
-完整的训练管线分为以下阶段，每个阶段的输出作为下一阶段的输入：
-
 <p align="center">
-  <img src="assets/train_pipeline.png" width="500">
+  <img src="assets/train_pipeline.png" width="600">
 </p>
 
-### 1. 训练 Tokenizer
+### 1. Tokenizer
 
 ```bash
 python -m tokenizer.train_tokenizer
 ```
 
-在 `dataset/data/tokenizer_data.jsonl` 上训练 BPE Tokenizer（词表大小 9600），定义 7 个特殊 token：
-
-```
-<|unk|>  <|pad|>  <|start|>  <|end|>  <|user|>  <|assistant|>  <|system|>
-```
-
-Chat 模板格式：
+在 `dataset/data/tokenizer_data.jsonl` 上训练 BPE Tokenizer（词表 9600），Chat 模板：
 
 ```
 <|start|><|system|>你是 墨心，是一个人工智能助手。<|end|>
@@ -179,41 +201,26 @@ Chat 模板格式：
 ### 2. 文本预训练
 
 ```bash
-# 单卡
 python -m train.pretrain
-
-# 多卡 DDP
-torchrun --nproc_per_node=4 -m train.pretrain
+torchrun --nproc_per_node=4 -m train.pretrain   # 多卡
 ```
 
-数据格式（JSONL，每行一条）：
-
-```json
-{"text": "这是一段预训练文本..."}
-```
+数据：`dataset/data/pretrain_data.jsonl`，格式 `{"text": "..."}`
 
 输出：`out/pretrain.pth`
 
 ### 3. 文本 SFT（两阶段）
 
-SFT 分为两个阶段，逐步扩展序列长度：
-
-| 阶段 | 输入权重 | 序列长度 | 数据 | 输出 |
-|---|---|---|---|---|
-| **SFT-1** | `pretrain.pth` | 512 | `sft_data01.jsonl` | `sft01.pth` |
-| **SFT-2** | `sft01.pth` | 1024 | `sft_data02.jsonl` | `sft02.pth` |
-
-第一阶段在较短的序列长度（512）上学习基础对话能力，第二阶段扩展到完整序列长度（1024），增强长文本理解与生成。
+| 阶段 | 输入权重 | 序列长度 | 输出 |
+|---|---|---|---|
+| SFT-1 | `pretrain.pth` | 512 | `sft01.pth` |
+| SFT-2 | `sft01.pth` | 1024 | `sft02.pth` |
 
 ```bash
 python -m train.sft_train
 ```
 
-数据格式（JSONL，对话格式）：
-
-```json
-{"conversations": [{"role": "user", "content": "你好"}, {"role": "assistant", "content": "你好！有什么可以帮你的？"}]}
-```
+数据格式：`{"conversations": [{"role": "user", "content": "..."}, {"role": "assistant", "content": "..."}]}`
 
 ### 4. LoRA 微调（可选）
 
@@ -221,93 +228,56 @@ python -m train.sft_train
 python -m train.lora_train
 ```
 
-冻结全部基础模型参数，仅训练 LoRA 低秩适配器。支持通过 `--lora_patterns` 指定需要注入 LoRA 的模块。
+冻结基础模型，仅训练 LoRA 低秩适配器。输出：`out/moxin-lora.pt`
 
-输出：`out/moxin-lora.pt`
-
-### 5. VLM 预训练
+### 5. VLM 预训练 → SFT
 
 ```bash
-python -m train.vlm_pretrain
+python -m train.vlm_pretrain    # 冻结 CLIP + LLM，仅训练 VisionProj
+python -m train.vlm_sft         # 全参数微调
 ```
 
-冻结 CLIP 视觉编码器与 LLM 主体，仅训练 VisionProj 投影层和最后 2 个 Transformer 层，建立视觉-语言对齐。
+VLM 数据（Parquet）：`conversations`（JSON，`<image>` 标记图像位置）+ `image_bytes`
 
-VLM 数据格式（Parquet）：
+输出：`out/pretrain_vlm.pth` → `out/sft_vlm.pth`
 
-| 列 | 类型 | 说明 |
-|---|---|---|
-| `conversations` | JSON 字符串 | 对话内容，用 `<image>` 标记图像位置 |
-| `image_bytes` | bytes | 图像的二进制数据 |
+### 6. VLA 训练
 
-输出：`out/pretrain_vlm.pth`
+在 VLM SFT 权重基础上，冻结前 8 层 Transformer，训练 Action Expert + Feature Fusion + 后 4 层。
 
-### 6. VLM SFT
+**数据准备：**
 
 ```bash
-python -m train.vlm_sft
+# Lift: 采集 500 条 scripted 示教
+python -m envs.data_collector --task lift
+
+# LIBERO-Spatial: 下载并转换官方示教 (含中文翻译)
+python -m envs.data_collector --task libero_spatial --download
 ```
 
-全参数微调 VLM 模型，提升图文对话质量。
+数据保存至 `dataset/data/{task}.hdf5`。
 
-输出：`out/sft_vlm.pth`
-
-### 通用训练参数
-
-所有训练脚本支持以下公共参数：
-
-| 参数 | 默认值 | 说明 |
-|---|---|---|
-| `--out_dir` | `out` | 输出目录 |
-| `--epochs` | `2` | 训练轮数 |
-| `--batch_size` | `64` | 批大小 |
-| `--learning_rate` | `5e-4` | 学习率 |
-| `--accumulation_steps` | `8` | 梯度累积步数 |
-| `--grad_clip` | `1.0` | 梯度裁剪阈值 |
-| `--warmup_ratio` | `0.02` | Warmup 比例 |
-| `--min_lr` | `1e-5` | 最小学习率 |
-| `--distributed_backend` | `nccl` | 分布式后端（nccl / gloo） |
-
-## 推理与对话
-
-### CLI 对话
+**训练：**
 
 ```bash
-# SFT 模型
-python -m test.sft_test
+# Lift 单任务
+python -m train.vla_train --task lift --proprio_drop_rate 0.0
 
-# SFT + LoRA
-python -m test.lora_test --lora_path out/moxin-lora.pt
-
-# VLM 看图对话
-python -m test.vlm_sft_test
+# LIBERO-Spatial 多任务
+python -m train.vla_train --task libero_spatial --epochs 25 --proprio_drop_rate 0.1
 ```
 
-### WebUI
-
-```bash
-python -m webui.app --port 7860
-```
-
-浏览器访问 `http://127.0.0.1:7860`，支持 LLM 对话（含 LoRA）和 VLM 看图两种模式，生成参数可在侧栏实时调节。
-
-## 数据准备
-
-将训练数据放置在 `dataset/data/` 目录下：
-
-| 文件 | 格式 | 用途 |
-|---|---|---|
-| `tokenizer_data.jsonl` | `{"text": "..."}` | Tokenizer 训练 |
-| `pretrain_data.jsonl` | `{"text": "..."}` | 文本预训练 |
-| `sft_data01.jsonl` | `{"conversations": [...]}` | SFT 第一阶段（512） |
-| `sft_data02.jsonl` | `{"conversations": [...]}` | SFT 第二阶段（1024） |
-| `lora_identity.jsonl` | `{"conversations": [...]}` | LoRA 微调 |
-| `pretrain_vlm_data.parquet` | conversations + image_bytes | VLM 预训练 |
-| `sft_vlm_data.parquet` | conversations + image_bytes | VLM SFT |
+输出：`out/vla_{task}.pth` + `out/norm_stats_{task}.pt`（动作与本体感觉归一化统计量）
 
 ## 效果展示
 
-### LLM 对话（SFT + LoRA）
+### WebUI 对话
+
+<p align="center">
+  <img src="assets/demo_webui.gif" width="640">
+</p>
+
+### LLM 对话
 
 > **user**: 你是谁？你叫什么名字？
 >
@@ -447,9 +417,30 @@ python -m webui.app --port 7860
 </tr>
 </table>
 
-## 评测结果
+### VLA 机器人操控
 
-### 中文语言能力（lang_bench）
+<table>
+<tr>
+<td width="340">
+<img src="assets/vla_lift.gif" width="320">
+</td>
+<td width="340">
+<img src="assets/vla_libero.gif" width="320">
+</td>
+</tr>
+<tr>
+<td align="center"><b>Lift — 单任务 (100%)</b></td>
+<td align="center"><b>LIBERO-Spatial — 多任务 (70%)</b></td>
+</tr>
+</table>
+
+## 评测与推理
+
+### LLM 中文语言能力
+
+```bash
+python -m test.lang_bench --ckpt_name sft02.pth --show_responses
+```
 
 | 指标 | MoXin SFT (270M) |
 |---|---|
@@ -461,9 +452,11 @@ python -m webui.app --port 7860
 | Repetition ↓ | 0.009 |
 | Empty Rate ↓ | 0.0% |
 
-困惑度在科学、历史、文学、日常、技术、地理、哲学、经济 8 个领域的中文段落上计算，生成多样性在 10 条开放式 prompt 上评估。
+### LLM C-Eval（52 科目）
 
-### C-Eval（52 科目知识评测）
+```bash
+python -m test.ceval_bench --ckpt_name sft02.pth
+```
 
 | 类别 | 正确 / 总数 | 准确率 |
 |---|---|---|
@@ -473,9 +466,11 @@ python -m webui.app --port 7860
 | Other | 54 / 245 | 22.0% |
 | **Overall** | **308 / 1271** | **24.2%** |
 
-Zero-shot 评测，通过 next-token logits 在 A/B/C/D 上选择答案。
+### VLM 图文理解
 
-### VLM 图文理解（vlm_bench）
+```bash
+python -m test.vlm_bench --ckpt_name sft_vlm.pth --num_samples 50 --show_responses
+```
 
 | 指标 | 值 |
 |---|---|
@@ -488,22 +483,47 @@ Zero-shot 评测，通过 next-token logits 在 A/B/C/D 上选择答案。
 | Repetition ↓ | 0.036 |
 | Empty Rate ↓ | 0.0% |
 
-在 30 个图文 QA 对上评测，模型能够理解图像内容并生成相关描述。
+### VLA 机器人操控
 
-### 评测命令
+| 任务 | 参数量 | 训练数据 | 成功率 | GPU |
+|---|---|---|---|---|
+| **Lift** | ~292M | 500 demos | **100%** | 1× A100 |
+| **LIBERO-Spatial** | ~292M | 50 demos/task × 10 | **70%** | 1× A100 |
+
+**横向对比（LIBERO-Spatial）：**
+
+| 模型 | 参数量 | 成功率 | 硬件 |
+|---|---|---|---|
+| **MoXin VLA** | **292M** | **70%** | **1× A100** |
+| SmolVLA | 450M | 90% | 1× consumer GPU |
+| OpenVLA | 7B | 96% | 8× A100 |
+| π₀.₅ | 3B | 97% | 8× H100 |
+
+VLA 推理参数：
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--inference_steps` | 10 | ODE 积分步数，越大越精确越慢 |
+| `--guidance_scale` | 1.5 | CFG 引导强度，多任务建议 1.5~2.0 |
+| `--execute_horizon` | 4 | 每次重规划间执行的步数 |
+| `--blend_decay` | 0.1 | Temporal ensemble 衰减率 |
+
+### 推理命令
 
 ```bash
-# 中文语言能力
-python -m test.lang_bench --ckpt_name sft02.pth --show_responses
+# LLM
+python -m test.sft_test                                    # SFT 对话
+python -m test.lora_test --lora_path out/moxin-lora.pt     # LoRA 对话
 
-# C-Eval (zero-shot)
-python -m test.ceval_bench --ckpt_name sft02.pth
+# VLM
+python -m test.vlm_sft_test                                # VLM 看图对话
+python -m webui.app --port 7860                            # WebUI
 
-# C-Eval (5-shot)
-python -m test.ceval_bench --ckpt_name sft02.pth --few_shot 5
-
-# VLM 图文理解
-python -m test.vlm_bench --ckpt_name sft_vlm.pth --num_samples 50 --show_responses
+# VLA
+python -m test.vla_test --task lift                        # 闭环评估
+python -m test.vla_test --task libero_spatial
+python -m test.vla_demo --task lift                        # 交互式可视化
+python -m test.vla_demo --task libero_spatial --inference_steps 20 --guidance_scale 2.0
 ```
 
 ## 致谢
@@ -511,6 +531,10 @@ python -m test.vlm_bench --ckpt_name sft_vlm.pth --num_samples 50 --show_respons
 - [MiniMind](https://github.com/jingyaogong/minimind) — 项目灵感来源
 - [OpenAI CLIP](https://github.com/openai/CLIP) — 视觉编码器
 - [HuggingFace Transformers](https://github.com/huggingface/transformers) — Tokenizer 与模型基类
+- [π₀ (Physical Intelligence)](https://www.physicalintelligence.company/blog/pi0) — VLA 架构参考
+- [SmolVLA](https://huggingface.co/blog/smolvla) — 小参数量 VLA 实践参考
+- [Robosuite](https://robosuite.ai/) — 机器人仿真平台
+- [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) — 多任务操控 benchmark
 - [C-Eval](https://cevalbenchmark.com/) — 中文评测基准
 
 ## License
